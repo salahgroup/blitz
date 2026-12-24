@@ -509,13 +509,13 @@ function jobCard(e, j) {
   const act = r => () => api(r, { id: j.id }).then(poll).catch(oops), live = j.status === 'running' || j.status === 'queued';
   const site = S.sites.find(s => s.id === j.site), open = e.querySelector('details')?.open;
   let sub, cls = '';
-  const done = plural(j.files, 'fichier') + ', ' + size(j.bytes);
+  const done = plural(j.files, 'fichier') + ', ' + size(j.bytes - j.reused) + (j.reused ? (j.kind === 'download' ? ' reçus, ' : ' envoyés, ') + size(j.reused) + ' déjà là' : '');
   if (j.status === 'queued') sub = 'En attente';
   else if (j.status === 'running') {
-    sub = !j.total && !j.count ? 'Analyse des fichiers…' : j.bytes >= j.total && j.files >= j.count ? (j.kind === 'deploy' ? 'Commande en cours…' : 'Finalisation…')
+    sub = j.check ? 'Vérification de ce qui est déjà là… ' + Math.floor(j.checked / j.check * 100) + ' %' : !j.total && !j.count ? 'Analyse des fichiers…' : j.bytes >= j.total && j.files >= j.count ? (j.kind === 'deploy' ? 'Commande en cours…' : 'Finalisation…')
       : size(j.bytes) + ' sur ' + size(j.total) + ', ' + j.files + '/' + plural(j.count, 'fichier') + (j.speed > 0 ? ', ' + size(j.speed) + '/s, reste ' + dur((j.total - j.bytes) / j.speed) : '');
-  } else if (j.status === 'done') { cls = ' ok'; sub = j.count ? done + ' en ' + dur(Math.max(1, j.seconds)) + (j.skipped ? ', ' + j.skipped + ' déjà à jour' : '') : 'Tout était déjà à jour'; }
-  else if (j.status === 'cancelled') sub = 'Annulé'; else { cls = ' bad'; sub = cap(j.error); }
+  } else if (j.status === 'done') { cls = ' ok'; sub = j.count ? done + ' en ' + dur(Math.max(1, j.seconds)) + (j.skipped ? ', ' + j.skipped + ' déjà à jour' : '') : 'Tout était déjà à jour'; if (j.deleted) sub += ', ' + plural(j.deleted, 'élément') + ' supprimé' + (j.deleted > 1 ? 's' : ''); }
+  else if (j.status === 'cancelled') sub = 'Annulé. Reprendre continue là où le transfert s’est arrêté.'; else { cls = ' bad'; sub = cap(j.error); }
   const more = j.failed?.length ? ['Fichiers en échec', j.failed.join('\n')] : j.output ? ['Sortie de la commande', j.output] : null;
   const pct = j.total ? j.bytes / j.total * 100 : j.count ? j.files / j.count * 100 : 0;
   const kids = [icon(j.kind === 'download' ? 'left' : j.kind === 'deploy' ? 'rocket' : 'right'),
@@ -549,12 +549,42 @@ async function poll() {
     }
     for (const e of S.edits) if ((saves.get(e.id) || 0) < e.saves) { toast(e.remote.split('/').pop() + ' enregistré sur le serveur'); R = true; }
     if (L && local.ok) local.load(); if (R && remote.ok) remote.load();
-    drawJobs(); drawNow(); if (!dockSet) { dockSet = true; setDock(S.settings.dock); } const sig = JSON.stringify(S.edits); if (sig !== editSig) { editSig = sig; drawEdits(); }
+    drawUpdate(); drawJobs(); drawNow(); if (!dockSet) { dockSet = true; setDock(S.settings.dock); } const sig = JSON.stringify(S.edits); if (sig !== editSig) { editSig = sig; drawEdits(); }
     $('nJobs').textContent = S.jobs.filter(j => ['queued', 'running'].includes(j.status)).length || ''; $('nEdits').textContent = S.edits.length || '';
   } catch (e) { console.error(e); }
   polling = false;
   if (again) { again = false; return poll(); }
   timer = setTimeout(poll, S.jobs.some(j => j.status === 'running') ? 400 : 1200);
+}
+
+function drawUpdate() {
+  const b = $('update'); b.hidden = !S.update; b.disabled = S.updating;
+  const t = S.updating ? 'Téléchargement… ' + S.percent + ' %' : 'Installer Blitz ' + S.update; if (b.textContent !== t) b.textContent = t;
+}
+$('update').onclick = async () => {
+  const ok = await dialog({ title: 'Installer Blitz ' + S.update + ' ?', ok: 'Installer', body: [p('Blitz se ferme, s’installe et se rouvre. Tes serveurs et tes réglages sont conservés.')] });
+  if (ok) { api('update').then(poll).catch(oops); setTimeout(poll, 300); }
+};
+const commands = host => {
+  if (!/^[\w.:-]+$/.test(host)) host = 'ADRESSE';
+  const far = host.includes(':') ? '[' + host + ']' : host;
+  const dir = 'blitz-' + (S.version === 'dev' ? 'server' : S.version), cmd = c => el('div', { className: 'cmd' }, el('code', { textContent: c }), btn('Copier', null, () => { navigator.clipboard.writeText(c); toast('Commande copiée'); }));
+  return [cmd('scp -r "' + (S.serverDir || 'server') + '" root@' + far + ':' + dir), cmd('ssh -t root@' + host + ' sh ' + dir + '/install.sh')];
+};
+async function checkServer(id) {
+  const b = $('upgrade'); b.hidden = true;
+  const i = await api('server/info', { site: id }).catch(() => null);
+  if (S.site !== id || !i?.old) return;
+  b.hidden = false; b.disabled = false; b.textContent = 'Mettre à jour le serveur';
+  b.onclick = async () => {
+    const s = S.sites.find(x => x.id === id), host = s.addr.replace(/:\d+$/, '').replace(/^\[|\]$/g, ''), now = (i.version ? 'Ce serveur utilise Blitz ' + i.version : 'Ce serveur utilise une ancienne version de Blitz') + ', cette application la ' + i.mine + '.';
+    if (!i.auto) return dialog({ title: 'Mettre à jour le serveur', ok: 'Fermer', cancel: null, body: [p(now + ' Ce serveur ne peut pas se mettre à jour depuis l’application. Dans un terminal sur ce PC :'), ...commands(host), p('Tes options, ton jeton et ton lien sont conservés.')] });
+    const ok = await dialog({ title: 'Mettre à jour le serveur ?', ok: 'Mettre à jour', body: [p(now), p('Le nouveau programme est envoyé et essayé avant de remplacer l’ancien. Le serveur redémarre ensuite, ce qui coupe un instant les transferts en cours.')] });
+    if (!ok) return;
+    b.disabled = true; b.textContent = 'Mise à jour…';
+    try { const r = await api('server/upgrade', { site: id }); toast('Le serveur utilise maintenant Blitz ' + r.version); if (S.site === id) { remote.load(); checkServer(id); } }
+    catch (e) { oops(e); b.disabled = false; b.textContent = 'Mettre à jour le serveur'; }
+  };
 }
 
 function drawSites() {
@@ -579,7 +609,7 @@ async function openSite(id) {
   const l = s.localDir, r = here.get(id) || '';
   local.reset(); remote.reset(); online();
   await Promise.all([local.load(l).then(ok => ok || local.open('')), remote.load(r).then(ok => ok || /introuvable|accès refusé/.test(remote.error) && remote.open('/'))]);
-  local.status(); remote.status();
+  local.status(); remote.status(); if (remote.ok) checkServer(id); else $('upgrade').hidden = true;
 }
 async function removeSite(s) {
   if (!await dialog({ title: 'Retirer « ' + s.name + ' » ?', danger: true, ok: 'Retirer', body: [p('Il disparaît de cette liste. Rien n’est supprimé sur le serveur.')] })) return;
@@ -612,11 +642,10 @@ $('fold').append(icon('down'));
 function welcome() {
   const link = el('input', { placeholder: 'blitz://…', spellcheck: false, 'aria-label': 'Lien de connexion' }), err = el('p', { className: 'danger', role: 'alert' });
   const go = el('button', { type: 'submit', className: 'primary', textContent: 'Connecter' });
-  const cmd = c => el('div', { className: 'cmd' }, el('code', { textContent: c }), btn('Copier', null, () => { navigator.clipboard.writeText(c); toast('Commande copiée'); }));
   $('welcome').append(el('div', {}, el('h1', { textContent: 'Connecte ton premier serveur' }), p('Blitz a besoin de son propre programme sur le serveur. Il remplace SFTP.'),
     el('ol', {},
       el('li', {}, el('h2', { textContent: '1. Installe Blitz sur le serveur' }), p('Dans un terminal sur ce PC, en remplaçant ADRESSE par celle de ton serveur Linux :'),
-        cmd('scp -r "' + (S.serverDir || 'server') + '" root@ADRESSE:blitz-server'), cmd('ssh -t root@ADRESSE sh blitz-server/install.sh')),
+        ...commands('ADRESSE')),
       el('li', {}, el('h2', { textContent: '2. Colle le lien affiché à la fin' }),
         el('form', { className: 'cmd', onsubmit: async e => { e.preventDefault(); err.textContent = ''; go.disabled = true; try { if (!link.value.trim()) throw new Error('colle d’abord le lien'); await saveSite({ link: link.value }); link.value = ''; } catch (x) { err.textContent = cap(x.message); } go.disabled = false; } }, link, go), err,
         btn('Je n’ai pas de lien', null, () => siteDialog(), 'link')))));
@@ -624,21 +653,31 @@ function welcome() {
 
 $('deploy').append(icon('rocket'), 'Déployer');
 $('deploy').onclick = async () => {
-  const s = S.sites.find(x => x.id === S.site);
+  const s = S.sites.find(x => x.id === S.site); let plan, gone;
   const l = el('input', { value: s.deployLocal || local.path, spellcheck: false }), r = el('input', { value: s.deployRemote || remote.path, spellcheck: false }), c = el('input', { value: s.deployCmd, placeholder: 'npm install && pm2 restart app', spellcheck: false });
+  const x = el('input', { value: s.deploySkip, placeholder: 'node_modules, .git, *.log', spellcheck: false }), del = el('input', { type: 'checkbox', checked: s.deployDelete });
+  const what = () => ({ site: s.id, local: l.value.trim(), remote: r.value.trim(), cmd: c.value, skip: x.value, delete: del.checked });
   const ok = await dialog({ title: 'Déployer', ok: 'Déployer', body: [p('Envoie le contenu d’un dossier, uniquement ce qui a changé, puis lance une commande sur le serveur.'),
-    field('Dossier sur ce PC', l), field('Dossier sur le serveur', r), field('Commande à lancer ensuite (facultatif)', c, 'Elle s’exécute dans le dossier du serveur.')],
-    run: () => api('deploy', { site: s.id, local: l.value.trim(), remote: r.value.trim(), cmd: c.value }) });
-  if (ok) { tab('jobs'); poll(); }
+    field('Dossier sur ce PC', l), field('Dossier sur le serveur', r), field('Ne pas envoyer (facultatif)', x, 'Noms séparés par des virgules. Ils ne sont pas supprimés non plus.'), el('label', { className: 'check' }, del, 'Supprimer du serveur ce qui n’est plus dans ce dossier'), field('Commande à lancer ensuite (facultatif)', c, 'Elle s’exécute dans le dossier du serveur.')],
+    run: async () => { plan = what(); gone = plan.delete ? await api('deploy/preview', plan) : null; if (!gone?.count) await api('deploy', plan); return true; } });
+  if (!ok) return;
+  if (gone?.count) {
+    const sure = await dialog({ title: 'Supprimer ' + plural(gone.count, 'élément') + ' du serveur ?', ok: 'Supprimer et déployer', danger: true,
+      body: [p('Absents du dossier de ce PC, ils seront supprimés définitivement de ' + shown(plan.remote) + ' après l’envoi :'), el('pre', { className: 'gone', textContent: gone.gone.map(shown).join('\n') + (gone.count > gone.gone.length ? '\n… et ' + (gone.count - gone.gone.length) + ' autres' : '') })],
+      run: () => api('deploy', plan) });
+    if (!sure) return;
+  }
+  tab('jobs'); poll();
 };
 $('openSettings').append(icon('gear'), 'Réglages');
 $('openSettings').onclick = async () => {
   const s = S.settings, pick = (v, opts) => el('select', {}, ...opts.map(([a, b]) => el('option', { value: a, textContent: b, selected: String(a) === String(v) })));
   const theme = pick(s.theme, [['auto', 'Comme Windows'], ['light', 'Clair'], ['dark', 'Sombre']]), conns = pick(s.conns, [2, 4, 8, 12, 16, 24, 32].map(n => [n, n])), jobs = pick(s.jobs, [1, 2, 3, 4].map(n => [n, n]));
-  const ed = el('input', { value: s.editor, placeholder: 'notepad.exe', spellcheck: false }), hid = el('input', { type: 'checkbox', checked: s.showHidden });
-  const ok = await dialog({ title: 'Réglages', ok: 'Enregistrer', body: [field('Apparence', theme), field('Connexions par transfert', conns, 'Augmente si le serveur est loin et que ta ligne n’est pas saturée.'), field('Transferts simultanés', jobs),
-    field('Éditeur de texte', ed, 'Programme utilisé pour modifier les fichiers du serveur.'), el('label', { className: 'check' }, hid, 'Afficher les fichiers cachés de ce PC')],
-    run: () => api('settings', { ...S.settings, theme: theme.value, conns: +conns.value, jobs: +jobs.value, editor: ed.value.trim().replace(/^"|"$/g, ''), showHidden: hid.checked }) });
+  const ed = el('input', { value: s.editor, placeholder: 'notepad.exe', spellcheck: false }), hid = el('input', { type: 'checkbox', checked: s.showHidden }), zip = pick(s.compress, [['auto', 'Automatique'], ['always', 'Toujours'], ['never', 'Jamais']]), upd = el('input', { type: 'checkbox', checked: !s.noUpdates });
+  const ok = await dialog({ title: 'Réglages', ok: 'Enregistrer', body: [field('Apparence', theme), field('Connexions par transfert', conns, 'Augmente si le serveur est loin et que ta ligne n’est pas saturée.'), field('Transferts simultanés', jobs), field('Compression', zip, 'Automatique : seulement si le serveur est loin.'),
+    field('Éditeur de texte', ed, 'Programme utilisé pour modifier les fichiers du serveur.'), el('label', { className: 'check' }, hid, 'Afficher les fichiers cachés de ce PC'),
+    el('label', { className: 'check' }, upd, 'Chercher les nouvelles versions sur GitHub'), el('small', { textContent: 'Blitz ' + S.version })],
+    run: () => api('settings', { ...S.settings, theme: theme.value, conns: +conns.value, jobs: +jobs.value, editor: ed.value.trim().replace(/^"|"$/g, ''), showHidden: hid.checked, compress: zip.value, noUpdates: !upd.checked }) });
   if (ok) { await poll(); if (local.ok) local.load(); }
 };
 let abort = null, hist = [], hi = 0;

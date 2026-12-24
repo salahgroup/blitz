@@ -26,6 +26,8 @@ type Site struct {
 	DeployLocal  string `json:"deployLocal"`
 	DeployRemote string `json:"deployRemote"`
 	DeployCmd    string `json:"deployCmd"`
+	DeploySkip   string `json:"deploySkip"`
+	DeployDelete bool   `json:"deployDelete"`
 
 	token string
 }
@@ -36,6 +38,8 @@ type Settings struct {
 	Theme      string `json:"theme"`
 	Editor     string `json:"editor"`
 	ShowHidden bool   `json:"showHidden"`
+	Compress   string `json:"compress"`
+	NoUpdates  bool   `json:"noUpdates"`
 	Dock       int    `json:"dock"`
 }
 
@@ -48,6 +52,9 @@ func (s *Settings) fix() {
 	}
 	if s.Dock < 120 || s.Dock > 1200 {
 		s.Dock = 210
+	}
+	if s.Compress != "always" && s.Compress != "never" {
+		s.Compress = "auto"
 	}
 	if s.Theme != "light" && s.Theme != "dark" {
 		s.Theme = "auto"

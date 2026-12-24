@@ -4,7 +4,9 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 )
 
@@ -13,12 +15,68 @@ var (
 	errTampered   = errors.New("the temporary file was replaced by another program")
 )
 
+type fileID struct{ dev, ino uint64 }
+
+type register struct {
+	mu  sync.Mutex
+	ids map[fileID]time.Time
+}
+
+const maxMade = 200000
+
+var made register
+
+func (r *register) add(id fileID) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.ids == nil {
+		r.ids = map[fileID]time.Time{}
+	}
+	if len(r.ids) >= maxMade {
+		for k := range r.ids {
+			delete(r.ids, k)
+			break
+		}
+	}
+	r.ids[id] = time.Now()
+}
+
+func (r *register) has(id fileID) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.ids[id]
+	return ok
+}
+
+func (r *register) drop(p string) {
+	if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() {
+		r.mu.Lock()
+		delete(r.ids, idOf(fi))
+		r.mu.Unlock()
+	}
+}
+
+func trusted(full string, fi fs.FileInfo) bool {
+	return !hasNoFollow || made.has(idOf(fi)) || privateDir(filepath.Dir(full))
+}
+
 func openRegular(full string, flag int, perm fs.FileMode) (*os.File, error) {
 	part := isPart(full)
 	if part || held(full) {
 		flag |= noFollow
 	}
-	f, err := os.OpenFile(full, flag|noBlock, perm)
+	fresh := false
+	var f *os.File
+	var err error
+	if part && flag&os.O_CREATE != 0 {
+		f, err = os.OpenFile(full, flag|os.O_EXCL|noBlock, perm)
+		fresh = err == nil
+		if errors.Is(err, fs.ErrExist) {
+			f, err = os.OpenFile(full, flag&^os.O_CREATE|noBlock, 0)
+		}
+	} else {
+		f, err = os.OpenFile(full, flag|noBlock, perm)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -26,7 +84,10 @@ func openRegular(full string, flag int, perm fs.FileMode) (*os.File, error) {
 	if err == nil && !fi.Mode().IsRegular() {
 		err = errNotRegular
 	}
-	if err == nil && part && hardLinks(fi) > 1 {
+	if err == nil && fresh {
+		made.add(idOf(fi))
+	}
+	if err == nil && part && (hardLinks(fi) > 1 || !fresh && !trusted(full, fi)) {
 		err = errTampered
 	}
 	if err != nil {

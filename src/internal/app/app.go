@@ -27,6 +27,7 @@ import (
 	"blitz/internal/client"
 	"blitz/internal/proto"
 	"blitz/internal/tlsutil"
+	"blitz/internal/version"
 )
 
 //go:embed web
@@ -47,6 +48,7 @@ type App struct {
 	key  string
 	host string
 	srv  *http.Server
+	up   *updater
 }
 
 func New(configPath string) (*App, error) {
@@ -65,10 +67,14 @@ func New(configPath string) (*App, error) {
 	b := make([]byte, 24)
 	rand.Read(b)
 	a := &App{store: st, pools: map[string]*client.Pool{}, tmp: tmp,
-		key: hex.EncodeToString(b), host: ln.Addr().String()}
+		key: hex.EncodeToString(b), host: ln.Addr().String(), up: newUpdater()}
 	a.srv = &http.Server{Handler: a.routes(), ReadHeaderTimeout: 10 * time.Second}
 	go a.srv.Serve(ln)
 	go a.meter()
+	if installed() && version.Valid(version.Number) {
+		cleanSetups()
+		go a.checkUpdates()
+	}
 	return a, nil
 }
 
@@ -107,6 +113,12 @@ func (a *App) Close() {
 
 func (a *App) config(s *Site) *client.Config {
 	return &client.Config{Addr: s.Addr, Token: s.token, Pin: s.Pin, Conns: a.store.Settings.Conns, Chunk: 1 << 20}
+}
+
+func (a *App) compress() client.Packing {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return map[string]client.Packing{"always": client.PackAlways, "never": client.PackNever}[a.store.Settings.Compress]
 }
 
 func (a *App) pool(s *Site) *client.Pool {
@@ -250,8 +262,12 @@ func (a *App) siteRoutes(mux *http.ServeMux) {
 		for _, e := range a.edits {
 			edits = append(edits, *e)
 		}
-		return map[string]any{"sites": sites, "jobs": jobs, "edits": edits, "settings": a.store.Settings, "last": a.store.Last, "serverDir": serverDir()}, nil
+		return map[string]any{"sites": sites, "jobs": jobs, "edits": edits, "settings": a.store.Settings, "last": a.store.Last, "serverDir": serverDir(),
+			"version": version.Number, "update": a.newVersion(), "updating": a.up.busy, "percent": a.up.percent}, nil
 	})
+	post(a, mux, "update", func(ctx context.Context, _ struct{}) (any, error) { return nil, a.update(ctx) })
+	onSite(a, mux, "server/info", func(ctx context.Context, s *Site, _ onS) (any, error) { return a.serverInfo(ctx, s) })
+	onSite(a, mux, "server/upgrade", func(ctx context.Context, s *Site, _ onS) (any, error) { return a.upgradeServer(ctx, s) })
 	post(a, mux, "settings", func(_ context.Context, in Settings) (any, error) {
 		in.fix()
 		a.mu.Lock()
@@ -610,7 +626,7 @@ func (a *App) jobRoutes(mux *http.ServeMux) {
 		}
 		a.addJob(&job{kind: "upload", site: s, title: title(names), dest: in.To, prog: &client.Progress{},
 			run: func(ctx context.Context, j *job) error {
-				return siteCfg(s).Upload(ctx, items, client.Options{SkipExisting: in.Skip, Progress: j.prog})
+				return siteCfg(s).Upload(ctx, items, client.Options{SkipExisting: in.Skip, Compress: a.compress(), Progress: j.prog})
 			}})
 		return nil, nil
 	})
@@ -631,22 +647,54 @@ func (a *App) jobRoutes(mux *http.ServeMux) {
 		}
 		a.addJob(&job{kind: "download", site: s, title: title(names), dest: in.To, prog: &client.Progress{},
 			run: func(ctx context.Context, j *job) error {
-				return siteCfg(s).Download(ctx, items, client.Options{SkipExisting: in.Skip, Progress: j.prog})
+				return siteCfg(s).Download(ctx, items, client.Options{SkipExisting: in.Skip, Compress: a.compress(), Progress: j.prog})
 			}})
 		return nil, nil
 	})
 	type deploy struct {
 		onS
-		Local, Remote, Cmd string
+		Local, Remote, Cmd, Skip string
+		Delete                   bool
 	}
-	onSite(a, mux, "deploy", func(_ context.Context, s *Site, in deploy) (any, error) {
+	options := func(in deploy) (client.Options, error) {
+		o := client.Options{Compress: a.compress(), Delete: in.Delete}
+		for _, p := range strings.FieldsFunc(in.Skip, func(r rune) bool { return r == ',' || r == '\n' }) {
+			if p = strings.TrimSpace(p); p != "" {
+				o.Exclude = append(o.Exclude, p)
+			}
+		}
+		if err := client.CheckPatterns(o.Exclude); err != nil {
+			return o, badRequest{"une exclusion n'est pas valide"}
+		}
 		if fi, err := os.Stat(in.Local); err != nil || !fi.IsDir() {
-			return nil, badRequest{"le dossier local est introuvable"}
+			return o, badRequest{"le dossier local est introuvable"}
+		}
+		return o, nil
+	}
+	onSite(a, mux, "deploy/preview", func(ctx context.Context, s *Site, in deploy) (any, error) {
+		o, err := options(in)
+		if err != nil {
+			return nil, err
+		}
+		gone := []string{}
+		o.DryRun, o.Progress = true, &client.Progress{}
+		o.Log = func(l string) {
+			if p, ok := strings.CutPrefix(l, "delete "); ok && len(gone) < 200 {
+				gone = append(gone, p)
+			}
+		}
+		err = siteCfg(s).Upload(ctx, []client.Item{{Local: in.Local, Remote: path.Clean("/" + in.Remote)}}, o)
+		return map[string]any{"gone": gone, "count": o.Progress.Deleted.Load(), "send": o.Progress.TotalFiles.Load()}, err
+	})
+	onSite(a, mux, "deploy", func(_ context.Context, s *Site, in deploy) (any, error) {
+		opt, err := options(in)
+		if err != nil {
+			return nil, err
 		}
 		in.Remote = path.Clean("/" + in.Remote)
 		a.mu.Lock()
-		s.DeployLocal, s.DeployRemote, s.DeployCmd = in.Local, in.Remote, in.Cmd
-		err := a.store.save()
+		s.DeployLocal, s.DeployRemote, s.DeployCmd, s.DeploySkip, s.DeployDelete = in.Local, in.Remote, in.Cmd, in.Skip, in.Delete
+		err = a.store.save()
 		a.mu.Unlock()
 		if err != nil {
 			return nil, err
@@ -654,7 +702,9 @@ func (a *App) jobRoutes(mux *http.ServeMux) {
 		a.addJob(&job{kind: "deploy", site: s, title: filepath.Base(in.Local), dest: in.Remote, prog: &client.Progress{},
 			run: func(ctx context.Context, j *job) error {
 				cfg := siteCfg(s)
-				err := cfg.Upload(ctx, []client.Item{{Local: in.Local, Remote: in.Remote}}, client.Options{Progress: j.prog})
+				o := opt
+				o.Progress = j.prog
+				err := cfg.Upload(ctx, []client.Item{{Local: in.Local, Remote: in.Remote}}, o)
 				if err != nil || strings.TrimSpace(in.Cmd) == "" {
 					return err
 				}

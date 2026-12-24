@@ -26,6 +26,29 @@ const (
 	OpMv    = 10
 	OpHome  = 11
 
+	OpFeatures = 12
+	OpSum      = 13
+	OpBase     = 14
+	OpKeep     = 15
+	OpReadZ    = 16
+	OpWriteZ   = 17
+	OpInfo     = 18
+	OpUpgrade  = 19
+	OpCut      = 20
+	OpCopy     = 21
+
+	PartExists = 1
+
+	FeatResume = 1
+	FeatInfo   = 2
+
+	BaseNone   = 0
+	BasePart   = 1
+	BaseBusy   = 2
+
+	MinBlock = 4 << 10
+	MaxSums  = 8192
+
 	PartSuffix = ".blitz-part"
 
 	NoResize = ^uint64(0)

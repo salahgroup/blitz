@@ -13,26 +13,52 @@ import (
 )
 
 const (
-	maxInflight  = 64
-	inflightMult = 4
+	maxInflight  = 512
+	inflightMult = 16
 	maxRedials   = 5
 	partSuffix   = proto.PartSuffix
-	maxTasks     = 16 << 20
+	maxTasks     = 8 << 20
 )
 
 type Progress struct {
 	Bytes, TotalBytes atomic.Int64
 	Files, TotalFiles atomic.Int64
-	Skipped           atomic.Int64
+	Skipped, Reused   atomic.Int64
+	ToCheck, Checked  atomic.Int64
+	Deleted           atomic.Int64
 	current           atomic.Value
 }
 
 func (p *Progress) Current() string { s, _ := p.current.Load().(string); return s }
 
+type Packing int
+
+const (
+	PackAuto Packing = iota
+	PackAlways
+	PackNever
+)
+
+const farAway = 8 * time.Millisecond
+
 type Options struct {
 	Force        bool
 	SkipExisting bool
-	Progress     *Progress
+	Checksum     bool
+	Compress     Packing
+	Delete       bool
+	DryRun       bool
+	Verify       bool
+	Whole        bool
+	NoPartial    bool
+	Exclude      []string
+	Limit        int64
+	Log          func(string)
+
+	resume   bool
+	pack     bool
+	far      bool
+	Progress *Progress
 }
 
 type FileError struct {
@@ -55,8 +81,21 @@ type fileJob struct {
 	size          uint64
 	mode          uint32
 	mtime         int64
+	stamp         time.Time
 
 	part    string
+	exists  bool
+	busy    bool
+	twin    bool
+	base    uint64
+	old     uint64
+	prev    *os.File
+	ops     []op
+	changed atomic.Bool
+	over    atomic.Bool
+
+	want, partCuts, oldCuts cuts
+
 	pending atomic.Int32
 	failed  atomic.Bool
 	started atomic.Bool
@@ -77,6 +116,10 @@ func (j *fileJob) file(open func() (*os.File, error)) (*os.File, error) {
 	return j.f, nil
 }
 
+func (j *fileJob) reader() (*os.File, error) {
+	return j.file(func() (*os.File, error) { return os.Open(j.local) })
+}
+
 func (j *fileJob) closeFile() error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -88,10 +131,20 @@ func (j *fileJob) closeFile() error {
 	return err
 }
 
+type op struct {
+	moves []move
+	off   uint64
+	n     uint32
+}
+
 type task struct {
-	j   *fileJob
-	off uint64
-	n   uint32
+	j     *fileJob
+	ops   []op
+	off   uint64
+	n     uint32
+	last  bool
+	end   bool
+	again bool
 }
 
 type fileFailure struct{ err error }
@@ -111,39 +164,83 @@ type engine struct {
 	q    *queue
 	prog *Progress
 
-	send   func(s *Session, buf []byte, t task) error
-	recv   func(s *Session, buf []byte, t task) error
-	finish func(j *fileJob) error
+	send func(s *Session, buf []byte, t task) error
+	recv func(s *Session, buf []byte, t task) error
+	safe bool
+	far  bool
+	crew *crew
 
 	mu     sync.Mutex
 	errs   []FileError
 	netErr error
 }
 
-func plan(jobs []*fileJob, chunk int) ([]task, error) {
+func measure(jobs []*fileJob, chunk int) (uint64, error) {
 	total := uint64(0)
 	for _, j := range jobs {
 		if total += j.size/uint64(chunk) + 1; total > maxTasks {
-			return nil, fmt.Errorf("%s: this transfer is too large", j.remote)
+			return 0, fmt.Errorf("%s: this transfer is too large", j.remote)
 		}
+	}
+	return total, nil
+}
+
+func plan(jobs []*fileJob, chunk int, safe, far bool) ([]task, error) {
+	total, err := measure(jobs, chunk)
+	if err != nil {
+		return nil, err
 	}
 	tasks := make([]task, 0, total)
 	for _, j := range jobs {
-		n := int32(0)
-		for off := uint64(0); off == 0 || off < j.size; off += uint64(chunk) {
-			tasks = append(tasks, task{j, off, uint32(min(uint64(chunk), j.size-off))})
-			n++
+		before := len(tasks)
+		if j.ops == nil {
+			for off := uint64(0); off == 0 || off < j.size; off += uint64(chunk) {
+				tasks = append(tasks, task{j: j, off: off, n: uint32(min(uint64(chunk), j.size-off))})
+			}
+		} else {
+			tasks = append(tasks, j.split(far)...)
 		}
-		j.pending.Store(n)
+		n := len(tasks) - before
+		tasks[before].last = n == 1 && !safe
+		j.pending.Store(int32(n))
 	}
 	return tasks, nil
 }
 
+func (j *fileJob) split(far bool) []task {
+	limit := uint64(copyBytes)
+	if far {
+		limit = smallCopy
+	}
+	send, copied := uint64(0), uint64(0)
+	for _, o := range j.ops {
+		send += uint64(o.n)
+		for _, m := range o.moves {
+			copied += uint64(m.n)
+		}
+	}
+	if send <= smallSend && copied <= limit && len(j.ops) <= maxOps {
+		return []task{{j: j, ops: j.ops, n: uint32(send)}}
+	}
+	var l []task
+	for i := range j.ops {
+		l = append(l, task{j: j, ops: j.ops[i : i+1], n: j.ops[i].n})
+	}
+	return l
+}
+
 func (e *engine) run(jobs []*fileJob) error {
-	tasks, err := plan(jobs, e.cfg.Chunk)
+	tasks, err := plan(jobs, e.cfg.Chunk, e.safe, e.far)
 	if err != nil {
 		return err
 	}
+	left := int64(0)
+	for _, t := range tasks {
+		left += int64(t.n)
+	}
+	reused := e.prog.TotalBytes.Load() - left
+	e.prog.Reused.Store(reused)
+	e.prog.Bytes.Store(reused)
 	e.q = newQueue(tasks)
 	defer context.AfterFunc(e.ctx, e.q.close)()
 
@@ -171,15 +268,14 @@ func (e *engine) done(t task, err error) {
 		e.addErr(j, err)
 	}
 	e.prog.Bytes.Add(int64(t.n))
-	if j.pending.Add(-1) == 0 {
-		if !j.failed.Load() && e.finish != nil {
-			if err := e.finish(j); err != nil {
-				j.failed.Store(true)
-				e.addErr(j, err)
-			}
+	if t.end || j.pending.Add(-1) == 0 {
+		if !t.end && !t.last && !j.failed.Load() {
+			e.q.add(task{j: j, end: true})
+		} else {
+			j.over.Store(true)
+			j.closeFile()
+			e.prog.Files.Add(1)
 		}
-		j.closeFile()
-		e.prog.Files.Add(1)
 	}
 	e.q.complete()
 }
@@ -196,8 +292,14 @@ func (e *engine) addErr(j *fileJob, err error) {
 
 func (e *engine) worker() {
 	fails := 0
-	for {
-		s, err := e.cfg.DialContext(e.ctx)
+	for first := true; ; first = false {
+		var s *Session
+		var err error
+		if first {
+			s, err = e.crew.get(e.ctx)
+		} else {
+			s, err = e.cfg.DialContext(e.ctx)
+		}
 		if err == nil {
 			before := e.prog.Bytes.Load()
 			if err = e.serve(s); err == nil {

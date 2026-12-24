@@ -6,6 +6,7 @@ toolchain go1.27.5
 
 require (
 	github.com/jchv/go-webview2 v0.0.0-20260205173254-56598839c808
+	github.com/klauspost/compress v1.21.0
 	golang.org/x/sys v0.51.0
 )
 

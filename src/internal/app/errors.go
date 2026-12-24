@@ -71,9 +71,27 @@ func french(err error) string {
 		return "le serveur a envoyé une liste anormalement longue"
 	case has("transfer is too large"):
 		return "transfert trop gros : envoie-le en plusieurs fois"
+	case has("arrived damaged"):
+		return "le fichier de mise à jour est abîmé : rien n'a été installé, réessaie"
+	case has("does not start on this server"):
+		return "la nouvelle version ne démarre pas sur ce serveur : rien n'a été changé"
+	case has("does not answer yet"):
+		return "le serveur a été mis à jour mais ne répond pas encore : réessaie dans une minute"
+	case has("cannot update itself"):
+		return "ce serveur ne peut pas se mettre à jour seul"
+	case has("temporary file was replaced"):
+		return "le serveur a redémarré pendant l'envoi, ou un autre programme a touché au fichier temporaire : relance le transfert"
+	case has("upload is incomplete"):
+		return "envoi incomplet : l'ancien fichier a été conservé"
+	case has("server is too old"):
+		return "le serveur Blitz est trop ancien pour cette option : mets-le à jour"
+	case has("source folder is empty"):
+		return "le dossier à envoyer est vide : rien n'a été supprimé"
+	case has("delete a whole system"):
+		return "cela supprimerait tout le système du serveur : refusé. Choisis un dossier précis"
 	case has("not a regular file"):
 		return "ce n'est pas un fichier normal"
-	case has("changed while"):
+	case has("changed while", "changed during"):
 		return "le fichier a changé pendant le transfert"
 	case has("not allowed on this computer"):
 		return "nom de fichier impossible sous Windows"

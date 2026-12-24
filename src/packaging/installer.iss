@@ -1,5 +1,5 @@
 ﻿#ifndef AppVersion
-  #define AppVersion "1.0.1"
+  #define AppVersion "1.1.0"
 #endif
 
 [Setup]
@@ -45,3 +45,10 @@ Name: "{autodesktop}\Blitz"; Filename: "{app}\Blitz.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Blitz.exe"; Description: "Ouvrir Blitz"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Blitz.exe"; Flags: nowait; Check: Relaunch
+
+[Code]
+function Relaunch: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
+end;

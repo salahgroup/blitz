@@ -1,4 +1,4 @@
-param([string]$Version = "1.0.1")
+param([string]$Version = "1.1.0")
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 $dist = "$root\dist"
@@ -8,7 +8,7 @@ Push-Location "$root\src"
 
 function Build($os, $arch, $out, $package, $extra = "") {
     $env:GOOS = $os; $env:GOARCH = $arch; $env:CGO_ENABLED = "0"
-    go build -trimpath -ldflags "-s -w $extra" -o "$dist\$out" $package
+    go build -trimpath -ldflags "-s -w -X blitz/internal/version.Number=$Version $extra" -o "$dist\$out" $package
     if ($LASTEXITCODE) { throw "build $out failed" }
 }
 

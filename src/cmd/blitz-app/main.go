@@ -104,6 +104,7 @@ func main() {
 	}
 	confirmClose(hwnd, a)
 	w.SetSize(int(scaled(760, 0)), int(scaled(520, 1)), webview.HintMin)
+	a.OnQuit(func() { w.Dispatch(w.Terminate) })
 	w.Navigate(a.URL())
 	w.Run()
 }

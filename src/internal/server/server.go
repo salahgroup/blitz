@@ -32,12 +32,15 @@ type Server struct {
 	pool      sync.Pool
 	parts     parts
 	gate      gate
+	exe       string
+	upgrading sync.Mutex
 }
 
 func New(root, token string, allowExec bool) *Server {
 	abs, _ := filepath.Abs(root)
+	exe, _ := os.Executable()
 	return &Server{
-		root: abs, token: token, allowExec: allowExec,
+		root: abs, token: token, allowExec: allowExec, exe: exe,
 		pool: sync.Pool{New: func() any { b := make([]byte, 0, 1<<20); return &b }},
 	}
 }
@@ -127,6 +130,11 @@ func (s *Server) handle(raw net.Conn, leave func()) {
 			if err == errHangUp {
 				return
 			}
+			if err == errRestart {
+				conn.CloseWrite()
+				time.Sleep(200 * time.Millisecond)
+				s.restart()
+			}
 			if err != errReplied {
 				log.Printf("%s: %v", raw.RemoteAddr(), err)
 				return
@@ -163,7 +171,7 @@ func (s *Server) dispatch(op byte, in *proto.Reader, out *proto.Writer) error {
 			return err
 		}
 		return s.tree(p, out)
-	case proto.OpRead:
+	case proto.OpRead, proto.OpReadZ:
 		p, err := in.Str()
 		if err != nil {
 			return err
@@ -176,8 +184,8 @@ func (s *Server) dispatch(op byte, in *proto.Reader, out *proto.Writer) error {
 		if err != nil {
 			return err
 		}
-		return s.read(p, off, n, out)
-	case proto.OpWrite:
+		return s.read(p, off, n, op == proto.OpReadZ, out)
+	case proto.OpWrite, proto.OpWriteZ:
 		p, err := in.Str()
 		if err != nil {
 			return err
@@ -194,6 +202,12 @@ func (s *Server) dispatch(op byte, in *proto.Reader, out *proto.Writer) error {
 		if err != nil {
 			return err
 		}
+		flags := byte(0)
+		if op == proto.OpWriteZ {
+			if flags, err = in.U8(); err != nil {
+				return err
+			}
+		}
 		n, err := in.U32()
 		if err != nil {
 			return err
@@ -207,10 +221,14 @@ func (s *Server) dispatch(op byte, in *proto.Reader, out *proto.Writer) error {
 			*bp = make([]byte, n)
 		}
 		buf := (*bp)[:n]
-		if _, err := io.ReadFull(in.R, buf); err != nil {
+		if op == proto.OpWriteZ {
+			if err := in.Unpack(buf); err != nil {
+				return err
+			}
+		} else if _, err := io.ReadFull(in.R, buf); err != nil {
 			return err
 		}
-		if err := s.write(p, off, total, mode, buf); err != nil {
+		if err := s.write(p, off, total, mode, flags, buf); err != nil {
 			return fail(out, err)
 		}
 		out.U8(proto.StatusOK)
@@ -290,6 +308,32 @@ func (s *Server) dispatch(op byte, in *proto.Reader, out *proto.Writer) error {
 			return err
 		}
 		if err := s.move(s.resolve(a), s.resolve(b)); err != nil {
+			return fail(out, err)
+		}
+		out.U8(proto.StatusOK)
+		return nil
+	case proto.OpFeatures:
+		out.U8(proto.StatusOK)
+		out.U32(proto.FeatResume | proto.FeatInfo)
+		return nil
+	case proto.OpInfo:
+		return s.info(out)
+	case proto.OpUpgrade:
+		return s.upgrade(in, out)
+	case proto.OpSum:
+		return s.sum(in, out)
+	case proto.OpCut:
+		return s.cut(in, out)
+	case proto.OpCopy:
+		return s.copy(in, out)
+	case proto.OpBase:
+		return s.base(in, out)
+	case proto.OpKeep:
+		p, err := in.Str()
+		if err != nil {
+			return err
+		}
+		if err := s.keep(s.resolve(p)); err != nil {
 			return fail(out, err)
 		}
 		out.U8(proto.StatusOK)
@@ -409,7 +453,7 @@ func (s *Server) list(p string, out *proto.Writer) error {
 	return nil
 }
 
-func (s *Server) read(p string, off uint64, n uint32, out *proto.Writer) error {
+func (s *Server) read(p string, off uint64, n uint32, pack bool, out *proto.Writer) error {
 	if n > proto.MaxChunk {
 		return fail(out, fmt.Errorf("chunk too large"))
 	}
@@ -429,11 +473,16 @@ func (s *Server) read(p string, off uint64, n uint32, out *proto.Writer) error {
 		return fail(out, err)
 	}
 	out.U8(proto.StatusOK)
-	out.Blob(buf[:got])
+	if pack {
+		out.U32(uint32(got))
+		out.Pack(buf[:got])
+	} else {
+		out.Blob(buf[:got])
+	}
 	return nil
 }
 
-func (s *Server) write(p string, off, total uint64, mode uint32, data []byte) error {
+func (s *Server) write(p string, off, total uint64, mode uint32, flags byte, data []byte) error {
 	full := s.resolve(p)
 	return s.parts.write(full, func() error {
 		at, err := findSpot(full, true, !isPart(full))
@@ -441,24 +490,39 @@ func (s *Server) write(p string, off, total uint64, mode uint32, data []byte) er
 			return err
 		}
 		defer at.close()
-		return at.fix(writeChunk(at.path, off, total, mode, data))
+		return at.fix(writeChunk(at.path, off, total, mode, flags, data))
 	})
 }
 
-func writeChunk(full string, off, total uint64, mode uint32, data []byte) error {
+func openPart(full string, total uint64, mode uint32, flags byte) (*os.File, error) {
 	if mode == 0 {
 		mode = 0o644
 	}
-	f, err := openRegular(full, os.O_CREATE|os.O_WRONLY, fs.FileMode(mode).Perm()|0o200)
+	create := os.O_CREATE
+	if flags&proto.PartExists != 0 {
+		create = 0
+	}
+	f, err := openRegular(full, create|os.O_WRONLY, fs.FileMode(mode).Perm()|0o200)
+	if err != nil {
+		return nil, err
+	}
+	if st, err := f.Stat(); err == nil && total != proto.NoResize && uint64(st.Size()) != total {
+		if err := f.Truncate(int64(total)); err != nil {
+			f.Close()
+			return nil, err
+		}
+	}
+	return f, nil
+}
+
+func writeChunk(full string, off, total uint64, mode uint32, flags byte, data []byte) error {
+	f, err := openPart(full, total, mode, flags)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	if st, err := f.Stat(); err == nil && total != proto.NoResize && uint64(st.Size()) != total {
-		if err := f.Truncate(int64(total)); err != nil {
-			return err
-		}
-	}
 	_, err = f.WriteAt(data, int64(off))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
 	return err
 }

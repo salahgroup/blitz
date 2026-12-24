@@ -74,6 +74,10 @@ type jobView struct {
 	Files   int64     `json:"files"`
 	Count   int64     `json:"count"`
 	Skipped int64     `json:"skipped"`
+	Reused  int64     `json:"reused"`
+	Deleted int64     `json:"deleted"`
+	Check   int64     `json:"check"`
+	Checked int64     `json:"checked"`
 	Current string    `json:"current"`
 	Speed   float64   `json:"speed"`
 	Seconds float64   `json:"seconds"`
@@ -91,6 +95,7 @@ func (j *job) view() jobView {
 	p := j.prog
 	return jobView{ID: j.id, Kind: j.kind, Site: j.site.ID, Title: j.title, Dest: j.dest, Status: j.status,
 		Bytes: p.Bytes.Load(), Total: p.TotalBytes.Load(), Files: p.Files.Load(), Count: p.TotalFiles.Load(),
+		Reused: p.Reused.Load(), Deleted: p.Deleted.Load(), Check: p.ToCheck.Load(), Checked: p.Checked.Load(),
 		Skipped: p.Skipped.Load(), Current: p.Current(), Speed: j.speed, Seconds: el.Seconds(),
 		Error: j.err, Failed: j.files, Output: j.output.String(), Retry: j.run != nil}
 }
@@ -180,7 +185,7 @@ func (a *App) meter() {
 		a.mu.Lock()
 		for _, j := range a.jobs {
 			if j.status == jobRunning {
-				b := j.prog.Bytes.Load()
+				b := j.prog.Bytes.Load() - j.prog.Reused.Load()
 				now := float64(b-j.lastSeen) / every.Seconds()
 				j.lastSeen = b
 				if j.speed == 0 {

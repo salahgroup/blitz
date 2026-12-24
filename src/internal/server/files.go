@@ -90,12 +90,19 @@ func (s *Server) remove(full string, all bool) error {
 		return at.fix(os.RemoveAll(at.path))
 	}
 	if isPart(full) {
-		return at.fix(s.parts.abandon(full, func() error { return os.Remove(at.path) }))
+		return at.fix(s.parts.abandon(full, func() error { made.drop(at.path); return os.Remove(at.path) }))
 	}
 	return at.fix(os.Remove(at.path))
 }
 
 func (s *Server) move(a, b string) error {
+	if !isPart(a) {
+		return s.rename(a, b)
+	}
+	return s.parts.commit(a, func() error { return s.rename(a, b) })
+}
+
+func (s *Server) rename(a, b string) error {
 	from, err := findSpot(a, false, false)
 	if err != nil {
 		return err
@@ -139,6 +146,7 @@ func (s *Server) move(a, b string) error {
 	}
 	err = keepOwner(src, to.path)
 	if err == nil {
+		made.drop(src)
 		err = os.Rename(src, to.path)
 	}
 	if err != nil {
@@ -161,13 +169,19 @@ func copyFile(from, to string) error {
 	if err != nil {
 		return err
 	}
+	if is, err := out.Stat(); err == nil {
+		made.add(idOf(is))
+	}
 	if _, err = io.Copy(out, in); err == nil {
 		err = out.Chmod(fi.Mode().Perm())
+	}
+	if err == nil && hasNoFollow {
+		err = setTimes(out, fi.ModTime())
 	}
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
-	if err == nil {
+	if err == nil && !hasNoFollow {
 		err = os.Chtimes(to, fi.ModTime(), fi.ModTime())
 	}
 	return err

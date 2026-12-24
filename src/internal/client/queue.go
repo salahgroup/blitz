@@ -62,7 +62,16 @@ func (q *queue) complete() {
 	}
 }
 
+func (q *queue) add(t task) {
+	q.mu.Lock()
+	q.open++
+	q.retry = append(q.retry, t)
+	q.mu.Unlock()
+	q.cond.Signal()
+}
+
 func (q *queue) putBack(t task) {
+	t.again = true
 	q.mu.Lock()
 	q.retry = append(q.retry, t)
 	q.mu.Unlock()

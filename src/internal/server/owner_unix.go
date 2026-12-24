@@ -26,3 +26,8 @@ func keepOwner(a, b string) error {
 	defer f.Close()
 	return f.Chown(int(st.Uid), int(st.Gid))
 }
+
+func mine(fi os.FileInfo) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == os.Geteuid()
+}
