@@ -1,0 +1,25 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with: { go-version: stable, check-latest: true, cache: false }
+      - name: Build
+        shell: pwsh
+        env: { TAG: "${{ github.ref_name }}" }
+        run: |
+          $v = $env:TAG.TrimStart("v")
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "bad version" }
+          pwsh -File src/packaging/build.ps1 -Version $v
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
+        with:
+          files: |
+            dist/*
+            src/packaging/install.sh

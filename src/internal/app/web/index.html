@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Blitz</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside id="side">
+  <div class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 2 4 13.5h6.2L8.8 22 20 9.8h-6.9z"/></svg>Blitz</div>
+  <div class="cap">Serveurs</div>
+  <nav id="sites"></nav>
+  <button id="addSite" class="ghost"></button>
+  <span class="grow"></span>
+  <button id="openSettings" class="ghost"></button>
+</aside>
+<main id="main">
+  <section id="welcome" hidden></section>
+  <section id="work" hidden>
+    <header id="head">
+      <div class="who"><h1 id="siteName"></h1><span id="siteAddr"></span><span id="link" role="status"></span></div>
+      <button id="deploy"></button>
+      <button id="editSite" class="icon"></button>
+    </header>
+    <div id="panes"><div class="pane" id="local"></div><div class="pane" id="remote"></div></div>
+    <div id="split" role="separator" aria-orientation="horizontal" aria-label="Hauteur du panneau du bas" tabindex="0"></div>
+    <div id="dock" class="folded">
+      <div id="tabs">
+       <div role="tablist" aria-label="Panneau du bas">
+        <button role="tab" id="t-jobs" aria-controls="tab-jobs" data-tab="jobs">Transferts<b id="nJobs"></b></button>
+        <button role="tab" id="t-edits" aria-controls="tab-edits" data-tab="edits">Fichiers ouverts<b id="nEdits"></b></button>
+        <button role="tab" id="t-term" aria-controls="tab-term" data-tab="term">Console</button>
+       </div>
+        <button id="now" hidden><span></span><i><b></b></i></button>
+        <span class="grow"></span>
+        <button id="clearJobs" class="link">Effacer les terminés</button>
+        <button id="fold" class="icon"></button>
+      </div>
+      <div id="tab-jobs" class="tab" role="tabpanel" aria-labelledby="t-jobs"></div>
+      <div id="tab-edits" class="tab" role="tabpanel" aria-labelledby="t-edits" hidden></div>
+      <div id="tab-term" class="tab term" role="tabpanel" aria-labelledby="t-term" hidden>
+        <pre id="out" tabindex="0"></pre>
+        <form id="cmd"><label id="cwd" for="line"></label><input id="line" autocomplete="off" spellcheck="false" placeholder="Commande à lancer sur le serveur"><button id="stop" type="button" class="small" hidden>Arrêter</button></form>
+      </div>
+    </div>
+  </section>
+</main>
+<div id="menu" role="menu" hidden></div>
+<div id="toasts"></div>
+<script src="app.js"></script>
+</body>
+</html>

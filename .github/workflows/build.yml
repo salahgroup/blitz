@@ -1,0 +1,71 @@
+name: build
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  go:
+    strategy:
+      matrix: { os: [windows-latest, ubuntu-latest] }
+    runs-on: ${{ matrix.os }}
+    defaults: { run: { working-directory: src } }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with: { go-version: stable, check-latest: true, cache-dependency-path: src/go.sum }
+      - run: go vet ./...
+      - run: go build ./...
+  install-script:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with: { go-version: stable, check-latest: true, cache-dependency-path: src/go.sum }
+      - run: cd src && CGO_ENABLED=0 go build -o packaging/blitz-linux-amd64 ./cmd/blitz
+      - run: sudo BLITZ_EXEC=1 BLITZ_PUBLIC=127.0.0.1 sh src/packaging/install.sh
+      - run: sudo sh src/packaging/install.sh
+      - run: grep -q -- "-allow-exec" /etc/systemd/system/blitz.service
+      - name: Transfers and commands
+        run: |
+          export $(sudo cat /etc/blitz/env)
+          blitz push -addr 127.0.0.1 README.md /root/README.md
+          blitz pull -addr 127.0.0.1 /root/README.md /tmp/back.md
+          cmp README.md /tmp/back.md
+          head -c 200M /dev/urandom > /tmp/big
+          blitz push -addr 127.0.0.1 /tmp/big /root/big
+          blitz pull -addr 127.0.0.1 /root/big /tmp/big.back
+          cmp /tmp/big /tmp/big.back
+          blitz push -addr 127.0.0.1 src /root/src
+          blitz pull -addr 127.0.0.1 /root/src /tmp/src
+          diff -r src /tmp/src
+          blitz push -addr 127.0.0.1 src /root/src 2>&1 | tr "\r" "\n" | grep "^0 files, 0.0 B"
+          test "$(blitz exec -addr 127.0.0.1 -dir /root 'pwd; exit 0')" = /root
+          if blitz exec -addr 127.0.0.1 'exit 3'; then exit 1; else test $? = 3; fi
+      - name: One folder, as another user
+        run: |
+          sudo BLITZ_ROOT=/srv/site BLITZ_USER=www-data BLITZ_EXEC=0 BLITZ_PORT=7800 BLITZ_PUBLIC=127.0.0.1 sh src/packaging/install.sh
+          export $(sudo cat /etc/blitz/env)
+          blitz push -addr 127.0.0.1:7800 README.md /a/README.md
+          test "$(sudo stat -c %U /srv/site/a/README.md)" = www-data
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with: { go-version: stable, check-latest: true, cache-dependency-path: src/go.sum }
+      - run: pwsh -File src/packaging/build.ps1
+      - name: Install, start, uninstall
+        run: |
+          $setup = (Get-Item dist/Blitz-Setup-*.exe).FullName
+          Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/DIR=$env:RUNNER_TEMP\Blitz" -Wait
+          $d = "$env:RUNNER_TEMP\Blitz"
+          foreach ($f in "Blitz.exe", "server\blitz-linux-amd64", "server\blitz-linux-arm64", "server\install.sh") { if (-not (Test-Path "$d\$f")) { throw "$f is missing" } }
+          $p = Start-Process "$d\Blitz.exe" -PassThru
+          Start-Sleep 8
+          $p.Refresh()
+          if ($p.HasExited) { throw "Blitz stopped" }
+          if ($p.MainWindowTitle -ne "Blitz") { throw "no window: '$($p.MainWindowTitle)'" }
+          $p.Kill(); $p.WaitForExit()
+          Start-Sleep 3
+          Start-Process "$d\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES" -Wait
+          Start-Sleep 3
+          if (Test-Path "$d\Blitz.exe") { throw "not uninstalled" }
