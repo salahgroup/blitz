@@ -16,9 +16,12 @@ case "$EXEC" in 0 | 1) ;; *) echo "BLITZ_EXEC must be 0 or 1"; exit 1 ;; esac
 case "${BLITZ_URL:-https://}" in https://*) ;; *) echo "BLITZ_URL must start with https://"; exit 1 ;; esac
 command -v systemctl >/dev/null || { echo "This script needs systemd"; exit 1; }
 case "$ROOT$RUNAS$PORT" in *[\'\"\\\$\`%]*) echo "Quotes, \\, \$ and % are not allowed in the options"; exit 1 ;; esac
-case "$PORT" in "" | *[!0-9]*) echo "BLITZ_PORT must be a number"; exit 1 ;; esac
-if [ "$(printf '%s' "$ROOT$RUNAS" | wc -l)" != 0 ]; then echo "Line breaks are not allowed in the options"; exit 1; fi
+case "$PORT" in "" | *[!0-9]* | ??????*) echo "BLITZ_PORT must be a number"; exit 1 ;; esac
+if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then echo "BLITZ_PORT must be between 1 and 65535"; exit 1; fi
+case "$RUNAS" in "" | -* | *[!A-Za-z0-9._-]*) echo "BLITZ_USER is not a valid user name"; exit 1 ;; esac
+case "$ROOT" in *[[:cntrl:]]*) echo "Control characters are not allowed in the options"; exit 1 ;; esac
 case "$ROOT" in /*) ;; *) echo "BLITZ_ROOT must be an absolute path"; exit 1 ;; esac
+case "$ROOT/" in *//*/ | *//?* | */./* | */../*) echo "BLITZ_ROOT must not contain //, . or .."; exit 1 ;; esac
 case "$(uname -m)" in
   x86_64) ARCH=amd64 ;;
   aarch64 | arm64) ARCH=arm64 ;;

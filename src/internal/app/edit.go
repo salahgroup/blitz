@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"blitz/internal/client"
 	"blitz/internal/proto"
@@ -36,6 +37,15 @@ func init() {
 	}
 }
 
+func plainName(n string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) || strings.ContainsRune(" .-_+~#@[]{}'$", r) {
+			return r
+		}
+		return '_'
+	}, n)
+}
+
 func (a *App) openRemote(ctx context.Context, s *Site, remote string) error {
 	a.mu.Lock()
 	for _, e := range a.edits {
@@ -52,7 +62,7 @@ func (a *App) openRemote(ctx context.Context, s *Site, remote string) error {
 	if err != nil {
 		return err
 	}
-	local, err := client.SafeJoin(dir, path.Base(remote))
+	local, err := client.SafeJoin(dir, plainName(path.Base(remote)))
 	if err != nil {
 		return err
 	}

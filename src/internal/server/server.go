@@ -49,7 +49,7 @@ func (s *Server) resolve(p string) string {
 		p = strings.ReplaceAll(p, "\\", "/")
 	}
 	clean := path.Clean("/" + p)
-	if runtime.GOOS == "windows" && proto.BadWindowsName(clean) {
+	if rel := clean[1:]; runtime.GOOS == "windows" && rel != "" && (!filepath.IsLocal(rel) || proto.BadWindowsName(rel)) {
 		return filepath.Join(s.root, "\x00")
 	}
 	return filepath.Join(s.root, filepath.FromSlash(clean))

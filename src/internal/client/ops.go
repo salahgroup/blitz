@@ -3,9 +3,19 @@ package client
 import (
 	"fmt"
 	"io"
+	"time"
 
 	"blitz/internal/proto"
 )
+
+const (
+	answerTimeout = 30 * time.Second
+	listTimeout   = 5 * time.Minute
+)
+
+func (s *Session) limit(d time.Duration) { s.conn.SetDeadline(time.Now().Add(d)) }
+
+func (s *Session) unlimited() { s.conn.SetDeadline(time.Time{}) }
 
 func (s *Session) Tree(p string) ([]proto.Entry, error) {
 	if err := s.simple(func() { s.out.U8(proto.OpTree); s.out.Str(p) }); err != nil {
@@ -15,6 +25,8 @@ func (s *Session) Tree(p string) ([]proto.Entry, error) {
 }
 
 func (s *Session) Home() (string, error) {
+	s.limit(answerTimeout)
+	defer s.unlimited()
 	if err := s.simple(func() { s.out.U8(proto.OpHome) }); err != nil {
 		return "", err
 	}
@@ -22,18 +34,18 @@ func (s *Session) Home() (string, error) {
 }
 
 func (s *Session) List(p string) ([]proto.Entry, error) {
-	s.out.U8(proto.OpList)
-	s.out.Str(p)
-	if err := s.out.W.Flush(); err != nil {
+	s.limit(answerTimeout)
+	defer s.unlimited()
+	if err := s.simple(func() { s.out.U8(proto.OpList); s.out.Str(p) }); err != nil {
 		return nil, err
 	}
-	if err := s.in.Status(); err != nil {
-		return nil, err
-	}
+	s.limit(listTimeout)
 	return s.in.Entries()
 }
 
 func (s *Session) Stat(p string) (proto.Entry, error) {
+	s.limit(answerTimeout)
+	defer s.unlimited()
 	s.out.U8(proto.OpStat)
 	s.out.Str(p)
 	if err := s.out.W.Flush(); err != nil {

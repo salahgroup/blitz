@@ -10,12 +10,14 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -106,17 +108,27 @@ func ClientTLS(addr, pin string) *tls.Config {
 	}
 }
 
+var knownHosts sync.Mutex
+
 func checkKnownHost(addr, fp string) error {
+	knownHosts.Lock()
+	defer knownHosts.Unlock()
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return fmt.Errorf("cannot remember this server, pass its fingerprint: %w", err)
+		return cannotRemember(err)
 	}
 	dir := filepath.Join(home, ".blitz")
 	path := filepath.Join(dir, "known_hosts")
-	data, _ := os.ReadFile(path)
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return cannotRemember(err)
+	}
 	for _, line := range strings.Split(string(data), "\n") {
 		f := strings.Fields(line)
-		if len(f) == 2 && f[0] == addr {
+		if len(f) > 0 && strings.EqualFold(f[0], addr) {
+			if len(f) != 2 {
+				return fmt.Errorf("the line for %s in %s is damaged: fix or remove it", addr, path)
+			}
 			if f[1] == fp {
 				return nil
 			}
@@ -126,12 +138,26 @@ func checkKnownHost(addr, fp string) error {
 	}
 	_ = os.MkdirAll(dir, 0o700)
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err == nil {
-		fmt.Fprintf(f, "%s %s\n", addr, fp)
-		f.Close()
+	if err != nil {
+		return cannotRemember(err)
+	}
+	line := addr + " " + fp + "\n"
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		line = "\n" + line
+	}
+	_, err = f.WriteString(line)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return cannotRemember(err)
 	}
 	fmt.Fprintf(os.Stderr, "blitz: trusting new server %s (fingerprint %s)\n", addr, fp)
 	return nil
+}
+
+func cannotRemember(err error) error {
+	return fmt.Errorf("cannot remember this server, pass its fingerprint: %w", err)
 }
 
 func Tune(c net.Conn) {

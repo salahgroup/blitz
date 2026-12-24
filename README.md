@@ -128,7 +128,7 @@ Run `blitz` alone for the full list, including `serve` and `link`.
 - **Encryption:** TLS 1.3 only.
 - **Server identity:** the certificate is self-signed and pinned by its fingerprint. The app never sends the token to a server it has not verified. The command line accepts any certificate the first time unless `-fp` is given, so always pass it in scripts.
 - **Access:** one token per server, with no separate user accounts. Whoever has it can do everything the server's user can do in the served folder, or on the whole machine if commands are enabled.
-- **Strangers:** without the token, a connection costs the server a few kilobytes and is closed after 15 seconds. The number of waiting connections is limited, also per address: when there are too many, the oldest is dropped, so a flood does not lock you out. Wrong tokens are slowed down and logged: `journalctl -u blitz | grep refused`.
+- **Strangers:** without the token, a connection costs the server a few kilobytes and is closed after 15 seconds. The number of waiting connections is limited, also per address: when there are too many, the oldest is dropped, so a flood from elsewhere does not lock you out. One coming from your own address, such as a shared VPN, still can. Wrong tokens are slowed down and logged: `journalctl -u blitz | grep refused`.
 - **Commands** run as the server's user, without the token in their environment. They can still read what that user can read, including the server's TLS key.
 - **Shared servers:** if other users or websites can write to the folder, run Blitz as the folder's owner with `BLITZ_USER`, not as root. When it does run as root, Blitz refuses to change anything through a symbolic link that another user placed and that leads to files that are not theirs. Links created by root are followed.
 - **On your PC:** tokens are encrypted for your Windows account (DPAPI). The interface is served on the local machine only, behind a key generated at each start.
@@ -141,7 +141,7 @@ Blitz has not been audited by a third party. To report a vulnerability, please u
 You need [Go](https://go.dev/dl/) 1.26 or later, and [Inno Setup 6](https://jrsoftware.org/isinfo.php) for the installer. This puts everything in `dist/`:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File src\packaging\build.ps1 -Version 1.0.0
+powershell -ExecutionPolicy Bypass -File src\packaging\build.ps1 -Version 1.0.1
 ```
 
 For the server and command line only, on any system:
